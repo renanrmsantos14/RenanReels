@@ -84,21 +84,33 @@ export function instantes(duracao) {
   return Array.from({ length: n }, (_, i) => Math.round(((i + 0.5) * duracao / n) * 100) / 100);
 }
 
-/** Fotos, vídeos e legenda da página que o Instagram oferece para incorporar posts. */
-export function lerPaginaDeIncorporar(html) {
+/** Fotos, vídeos, legenda e autor da página pública do post. */
+export function lerPaginaDoPost(html) {
   const vazio = { midias: [], legenda: "", autor: "" };
-  const achado = /"contextJSON":("(?:[^"\\]|\\.)*")/.exec(html);
-  if (!achado) return vazio;
+  // A página tem quase 1 MB: só o bloco que traz o post é interpretado.
+  const marca = html.indexOf('"if_not_gated_logged_out"');
+  if (marca < 0) return vazio;
+  const inicio = html.indexOf(">", html.lastIndexOf("<script", marca)) + 1;
   try {
-    const post = JSON.parse(JSON.parse(achado[1]))?.gql_data?.shortcode_media;
+    const post = procurarChave(JSON.parse(html.slice(inicio, html.indexOf("</script>", marca))), "if_not_gated_logged_out");
     if (!post) return vazio;
-    const filhos = (post.edge_sidecar_to_children?.edges ?? []).map((e) => e.node);
+    const itens = post.carousel_media?.length ? post.carousel_media : [post];
     return {
-      midias: (filhos.length ? filhos : [post]).map((n) => n.video_url || n.display_url).filter(ehMidia),
-      legenda: post.edge_media_to_caption?.edges?.[0]?.node?.text ?? "",
-      autor: post.owner?.username ?? "",
+      midias: itens.map((n) => n.video_versions?.[0]?.url ?? n.image_versions2?.candidates?.[0]?.url).filter(ehMidia),
+      legenda: post.caption?.text ?? "",
+      autor: post.user?.username ?? "",
     };
   } catch {
     return vazio;
   }
+}
+
+function procurarChave(valor, chave) {
+  if (!valor || typeof valor !== "object") return null;
+  if (valor[chave]) return valor[chave];
+  for (const v of Object.values(valor)) {
+    const achado = procurarChave(v, chave);
+    if (achado) return achado;
+  }
+  return null;
 }

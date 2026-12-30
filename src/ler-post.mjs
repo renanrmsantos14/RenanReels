@@ -1,12 +1,15 @@
 // Lê um post em etapas que se repetem sozinhas se falharem: quadros, fala e resposta na DM.
 import { WorkflowEntrypoint } from "cloudflare:workers";
 import { NonRetryableError } from "cloudflare:workflows";
-import { duracaoDoMp4, ehMidia, instantes, lerPaginaDeIncorporar } from "./mensagens.mjs";
+import { duracaoDoMp4, ehMidia, instantes, lerPaginaDoPost } from "./mensagens.mjs";
 import { responder } from "./meta.mjs";
 
 const MAX_BYTES = 100_000_000, MAX_SEGUNDOS = 600, TRECHO = 60;
 const GUARDAR_QUADROS = 180 * 24 * 3600;
 const TENTAR = { retries: { limit: 2, delay: "5 seconds", backoff: "exponential" }, timeout: "3 minutes" };
+
+// O Instagram às vezes recusa pedidos vindos da nuvem (429 ou tela de login): espera cada vez mais, por até 15 minutos.
+const INSISTIR = { retries: { limit: 6, delay: "15 seconds", backoff: "exponential" }, timeout: "1 minute" };
 
 async function abrir(link) {
   if (!ehMidia(link)) throw new NonRetryableError("endereço fora da Meta");
@@ -47,8 +50,7 @@ export class LerPost extends WorkflowEntrypoint {
   async run(evento, passo) {
     const { id, midias, link } = evento.payload;
     try {
-      const fontes = midias.length ? { midias } : await passo.do("procurar no Instagram", TENTAR, () => this.procurar(id, link));
-      if (!fontes.midias.length) throw new Error("o Instagram não entregou esse post para a nuvem");
+      const fontes = midias.length ? { midias } : await passo.do("procurar no Instagram", INSISTIR, () => this.procurar(id, link));
 
       const itens = [];
       for (const [i, m] of fontes.midias.slice(0, 20).entries())
@@ -84,7 +86,7 @@ export class LerPost extends WorkflowEntrypoint {
 
       await passo.do("guardar", TENTAR, async () => {
         const tipo = itens.length > 1 ? "carrossel" : video ? "video" : "foto";
-        await this.env.DB.prepare("UPDATE posts SET estado='pronto', tipo=?, duracao=?, quadros=?, transcricao=?, som=?, bruto=? WHERE id=?")
+        await this.env.DB.prepare("UPDATE posts SET estado='pronto', erro='', tipo=?, duracao=?, quadros=?, transcricao=?, som=?, bruto=? WHERE id=?")
           .bind(tipo, duracao, pedidos.length, transcricao, som, evento.payload.bruto ?? "", id).run();
       });
       await passo.do("avisar", () => responder(this.env, `Guardei (nº ${id}). Agora é só pedir ao Claude: "olha o post que te mandei".`));
@@ -100,9 +102,10 @@ export class LerPost extends WorkflowEntrypoint {
   }
 
   async procurar(id, link) {
-    const r = await fetch(`${link}embed/captioned/`, { headers: { "User-Agent": "Mozilla/5.0" } });
+    const r = await fetch(`https://www.instagram.com/p/${link.split("/").at(-2)}`, { headers: { "User-Agent": "Mozilla/5.0", Accept: "text/html", "Accept-Language": "en-us,en;q=0.5", "Sec-Fetch-Mode": "navigate" } });
     if (!r.ok) throw new Error(`o Instagram respondeu ${r.status}`);
-    const p = lerPaginaDeIncorporar(await r.text());
+    const p = lerPaginaDoPost(await r.text());
+    if (!p.midias.length) throw new Error("o Instagram não entregou esse post para a nuvem");
     await this.env.DB.prepare("UPDATE posts SET legenda=?, autor=? WHERE id=?").bind(p.legenda, p.autor, id).run();
     return { midias: p.midias };
   }

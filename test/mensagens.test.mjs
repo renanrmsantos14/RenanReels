@@ -56,3 +56,14 @@ test("espalha os quadros dentro do vídeo", () => {
   assert.equal(m.instantes(600).length, 20);
   assert.ok(m.instantes(47).every((t) => t > 0 && t < 47));
 });
+
+test("acha mídia, legenda e autor na página do post", () => {
+  const video = "https://scontent.cdninstagram.com/v.mp4?a=1&b=2", foto = "https://scontent.cdninstagram.com/f.jpg";
+  const pagina = (post) => `<script>var a = 1</script><script type="application/json">${JSON.stringify({ require: [[{ xig_polaris_media: { if_not_gated_logged_out: post } }]] })}</script><script>fim</script>`;
+  const comum = { caption: { text: "day 151" }, user: { username: "fulano" } };
+  assert.deepEqual(m.lerPaginaDoPost(pagina({ ...comum, video_versions: [{ url: video }], image_versions2: { candidates: [{ url: foto }] } })),
+    { midias: [video], legenda: "day 151", autor: "fulano" });
+  assert.deepEqual(m.lerPaginaDoPost(pagina({ ...comum, carousel_media: [{ image_versions2: { candidates: [{ url: foto }] } }, { video_versions: [{ url: video }] }] })).midias, [foto, video]);
+  assert.deepEqual(m.lerPaginaDoPost(pagina(null)).midias, []);
+  assert.deepEqual(m.lerPaginaDoPost("<html>login</html>").midias, []);
+});
