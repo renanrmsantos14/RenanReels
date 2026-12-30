@@ -80,25 +80,35 @@ export function duracaoDoMp4(bytes) {
 
 /** Instantes dos quadros: um a cada ~3 s, de 4 a 20, sem pegar o começo nem o fim exatos. */
 export function instantes(duracao) {
-  const n = Math.min(20, Math.max(4, Math.ceil(duracao / 3)));
+  const n = Math.min(24, Math.max(4, Math.ceil(duracao / 3)));
   return Array.from({ length: n }, (_, i) => Math.round(((i + 0.5) * duracao / n) * 100) / 100);
 }
 
 /** Fotos, vídeos, legenda e autor da página pública do post. */
 export function lerPaginaDoPost(html) {
-  const vazio = { midias: [], legenda: "", autor: "" };
+  const vazio = { midias: [], legenda: "", autor: "", pagina: null };
   // A página tem quase 1 MB: só o bloco que traz o post é interpretado.
   const marca = html.indexOf('"if_not_gated_logged_out"');
   if (marca < 0) return vazio;
   const inicio = html.indexOf(">", html.lastIndexOf("<script", marca)) + 1;
   try {
-    const post = procurarChave(JSON.parse(html.slice(inicio, html.indexOf("</script>", marca))), "if_not_gated_logged_out");
+    const achado = procurarChave(JSON.parse(html.slice(inicio, html.indexOf("</script>", marca))), "xig_polaris_media");
+    const post = achado?.if_not_gated_logged_out;
     if (!post) return vazio;
     const itens = post.carousel_media?.length ? post.carousel_media : [post];
     return {
       midias: itens.map((n) => n.video_versions?.[0]?.url ?? n.image_versions2?.candidates?.[0]?.url).filter(ehMidia),
       legenda: post.caption?.text ?? "",
       autor: post.user?.username ?? "",
+      pagina: {
+        publicado: post.taken_at ? post.taken_at * 1000 : null,
+        curtidas: post.like_and_view_counts_disabled ? null : post.like_count ?? null,
+        totalDeComentarios: post.comment_count ?? null,
+        // Sem o nome de quem comentou: só importa se foi o próprio autor do post.
+        comentarios: (achado.comments_connection?.edges ?? []).map(({ node }) => ({
+          texto: String(node?.text ?? "").slice(0, 500), curtidas: node?.comment_like_count ?? 0, doAutor: !!node?.user?.username && node.user.username === post.user?.username,
+        })).filter((c) => c.texto),
+      },
     };
   } catch {
     return vazio;
@@ -113,4 +123,29 @@ function procurarChave(valor, chave) {
     if (achado) return achado;
   }
   return null;
+}
+
+export const relogio = (s) => `${Math.floor(s / 60)}:${String(Math.floor(s % 60)).padStart(2, "0")}`;
+
+/** Uma linha por trecho falado, com o momento do vídeo: "[1:05] texto". */
+export function falaComTempos(resposta, inicio) {
+  const trechos = resposta?.segments?.length ? resposta.segments : [{ start: 0, text: resposta?.text }];
+  return trechos.map((s) => ({ t: inicio + (Number(s.start) || 0), texto: String(s.text ?? "").trim() }))
+    .filter((s) => s.texto).map((s) => `[${relogio(s.t)}] ${s.texto}`).join("\n");
+}
+
+/** O que estava sendo dito no segundo t. */
+export function falaNoMomento(transcricao, t) {
+  let atual = "";
+  for (const [, min, seg, texto] of transcricao.matchAll(/^\[(\d+):(\d\d)\] (.*)$/gm)) {
+    if (Number(min) * 60 + Number(seg) > t) break;
+    atual = texto;
+  }
+  return atual;
+}
+
+/** Ordem de entrega: cada leva cobre o vídeo inteiro, e as seguintes preenchem os intervalos. */
+export function emLevas(total, porVez) {
+  const levas = Math.ceil(total / porVez);
+  return Array.from({ length: levas }, (_, l) => Array.from({ length: total }, (_, i) => i).filter((i) => i % levas === l)).flat();
 }

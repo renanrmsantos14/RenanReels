@@ -49,7 +49,7 @@ async function receber(m, env, ctx) {
     const r = await env.DB.prepare("INSERT OR IGNORE INTO posts (mid, recebido, link, legenda, nota, bruto) VALUES (?,?,?,?,?,?) RETURNING id")
       .bind(m.mid, m.quando, link, legenda, nota, bruto).first();
     // Sem linha nova, é uma entrega repetida da Meta.
-    if (r) await env.LER_POST.create({ id: `post-${r.id}`, params: { id: r.id, midias, link, bruto } });
+    if (r) await env.LER_POST.create({ id: `post-${r.id}`, params: { id: r.id, midias, link } });
     return;
   }
   if (m.anexos.length) {

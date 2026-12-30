@@ -12,6 +12,7 @@ CREATE TABLE IF NOT EXISTS posts (
   quadros INTEGER NOT NULL DEFAULT 0,
   transcricao TEXT NOT NULL DEFAULT '',
   som TEXT NOT NULL DEFAULT '',        -- o que aconteceu com o áudio
+  pagina TEXT NOT NULL DEFAULT '',     -- JSON: data, curtidas e comentários públicos (sem nomes)
   erro TEXT NOT NULL DEFAULT '',
   bruto TEXT NOT NULL DEFAULT ''       -- anexos como a Meta mandou, sem as assinaturas dos links
 );

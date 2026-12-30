@@ -1,7 +1,7 @@
 // Lê um post em etapas que se repetem sozinhas se falharem: quadros, fala e resposta na DM.
 import { WorkflowEntrypoint } from "cloudflare:workers";
 import { NonRetryableError } from "cloudflare:workflows";
-import { duracaoDoMp4, ehMidia, instantes, lerPaginaDoPost } from "./mensagens.mjs";
+import { duracaoDoMp4, ehMidia, falaComTempos, instantes, lerPaginaDoPost } from "./mensagens.mjs";
 import { responder } from "./meta.mjs";
 
 const MAX_BYTES = 100_000_000, MAX_SEGUNDOS = 600, TRECHO = 60;
@@ -46,50 +46,25 @@ async function conhecer(link) {
   return { link, video: true, duracao };
 }
 
+// O plano gratuito aceita 50 chamadas por execução, e cada quadro ou trecho de fala usa 2 ou 3.
+// Por isso a leitura é dividida: a primeira execução descobre o que há, e as seguintes fazem uma parte cada.
+const POR_EXECUCAO = 10;
+
 export class LerPost extends WorkflowEntrypoint {
   async run(evento, passo) {
-    const { id, midias, link } = evento.payload;
+    const { id, midias, link, plano } = evento.payload;
     try {
-      const fontes = midias.length ? { midias } : await passo.do("procurar no Instagram", INSISTIR, () => this.procurar(id, link));
-
-      const itens = [];
-      for (const [i, m] of fontes.midias.slice(0, 20).entries())
-        itens.push(await passo.do(`conhecer ${i}`, TENTAR, () => conhecer(m)));
-
-      const video = itens.find((x) => x.video);
-      const duracao = video ? video.duracao ?? TRECHO : null;
-      if (duracao > MAX_SEGUNDOS) throw new Error("vídeo longo demais (limite de 10 minutos)");
-
-      // Um item: vários quadros do vídeo. Carrossel: um quadro por item.
-      const pedidos = itens.length === 1 && video
-        ? instantes(duracao).map((t) => ({ ...video, t }))
-        : itens.map((x) => ({ ...x, t: 0 }));
-      const feitos = [];
-      for (let i = 0; i < pedidos.length; i += 4)
-        feitos.push(...await Promise.all(pedidos.slice(i, i + 4).map((p, j) =>
-          passo.do(`quadro ${i + j}`, TENTAR, () => this.quadro(id, i + j, p)).catch(() => null))));
-      const quadros = feitos.filter((n) => n !== null);
-      if (!quadros.length) throw new Error("não consegui tirar nenhuma imagem do post");
-
-      let transcricao = "", som = "Post sem vídeo.";
-      if (video) {
-        const falas = [];
-        let falhas = 0;
-        for (let t = 0; t < duracao; t += TRECHO) {
-          const fala = await passo.do(`fala ${t}s`, TENTAR, () => this.fala(video.link, t, Math.min(TRECHO, Math.ceil(duracao - t)))).catch(() => null);
-          if (fala === null) falhas++;
-          else if (fala) falas.push(fala);
-        }
-        transcricao = falas.join("\n");
-        som = falhas ? "Parte ou todo o áudio não pôde ser transcrito (o vídeo pode não ter som)." : transcricao ? "Fala transcrita." : "Nenhuma fala clara no áudio.";
+      const atual = plano ? await this.trabalhar(id, plano, passo) : await this.planejar(evento, passo);
+      if (atual.trabalhos.length) {
+        const proxima = { id: `${atual.origem}-${atual.rodada}`, params: { id, midias, link, plano: atual } };
+        await passo.do("continuar", TENTAR, async () => {
+          await this.env.LER_POST.create(proxima).catch((e) => {
+            if (!/exist/i.test(String(e?.message))) throw e; // já criada por uma tentativa anterior
+          });
+        });
+        return;
       }
-
-      await passo.do("guardar", TENTAR, async () => {
-        const tipo = itens.length > 1 ? "carrossel" : video ? "video" : "foto";
-        await this.env.DB.prepare("UPDATE posts SET estado='pronto', erro='', tipo=?, duracao=?, quadros=?, transcricao=?, som=?, bruto=? WHERE id=?")
-          .bind(tipo, duracao, pedidos.length, transcricao, som, evento.payload.bruto ?? "", id).run();
-      });
-      await passo.do("avisar", () => responder(this.env, `Guardei (nº ${id}). Agora é só pedir ao Claude: "olha o post que te mandei".`));
+      await this.concluir(id, atual, passo);
     } catch (e) {
       const motivo = String(e?.message ?? e).slice(0, 300);
       await passo.do("guardar falha", TENTAR, async () => {
@@ -97,8 +72,61 @@ export class LerPost extends WorkflowEntrypoint {
       });
       await passo.do("avisar falha", () => responder(this.env, midias.length
         ? "Recebi, mas não consegui ler esse post. Tente compartilhar de novo."
-        : "O Instagram não me deixou abrir esse link. Use o botão Compartilhar do post e escolha este perfil."));
+        : "Não consegui abrir esse post. Se o perfil for público, compartilhe de novo mais tarde."));
     }
+  }
+
+  async planejar(evento, passo) {
+    const { id, midias, link } = evento.payload;
+    const fontes = midias.length ? { midias } : await passo.do("procurar no Instagram", INSISTIR, () => this.procurar(id, link));
+    const itens = [];
+    for (const [i, m] of fontes.midias.slice(0, 20).entries())
+      itens.push(await passo.do(`conhecer ${i}`, TENTAR, () => conhecer(m)));
+
+    const video = itens.find((x) => x.video);
+    const duracao = video ? video.duracao ?? TRECHO : null;
+    if (duracao > MAX_SEGUNDOS) throw new Error("vídeo longo demais (limite de 10 minutos)");
+
+    // Um item: vários quadros do vídeo. Carrossel: um quadro por item.
+    const quadros = itens.length === 1 && video
+      ? instantes(duracao).map((t) => ({ link: video.link, video: true, t }))
+      : itens.map((x) => ({ link: x.link, video: x.video, t: 0 }));
+    const trabalhos = quadros.map((q, n) => ({ ...q, n }));
+    for (let t = 0; video && t < duracao; t += TRECHO)
+      trabalhos.push({ link: video.link, fala: true, t, duracao: Math.min(TRECHO, Math.ceil(duracao - t)) });
+    return {
+      origem: evento.instanceId, rodada: 1, trabalhos, quadros: quadros.length, tirados: 0, falas: [], falhas: 0,
+      duracao, temVideo: !!video, tipo: itens.length > 1 ? "carrossel" : video ? "video" : "foto",
+    };
+  }
+
+  async trabalhar(id, plano, passo) {
+    const agora = plano.trabalhos.slice(0, POR_EXECUCAO), falas = [...plano.falas];
+    let { tirados, falhas } = plano;
+    for (let i = 0; i < agora.length; i += 4) {
+      const lote = agora.slice(i, i + 4);
+      const feitos = await Promise.all(lote.map((t) => passo.do(t.fala ? `fala ${t.t}s` : `quadro ${t.n}`, TENTAR,
+        () => t.fala ? this.fala(t.link, t.t, t.duracao) : this.quadro(id, t.n, t)).catch(() => null)));
+      feitos.forEach((r, j) => {
+        if (!lote[j].fala) tirados += r === null ? 0 : 1;
+        else if (r === null) falhas++;
+        else if (r) falas.push(r);
+      });
+    }
+    return { ...plano, rodada: plano.rodada + 1, trabalhos: plano.trabalhos.slice(POR_EXECUCAO), falas, tirados, falhas };
+  }
+
+  async concluir(id, { tirados, falas, falhas, temVideo, tipo, duracao, quadros }, passo) {
+    if (!tirados) throw new Error("não consegui tirar nenhuma imagem do post");
+    const transcricao = falas.join("\n");
+    const som = !temVideo ? "Post sem vídeo."
+      : falhas ? "Parte ou todo o áudio não pôde ser transcrito (o vídeo pode não ter som)."
+      : transcricao ? "Fala transcrita." : "Nenhuma fala clara no áudio.";
+    await passo.do("guardar", TENTAR, async () => {
+      await this.env.DB.prepare("UPDATE posts SET estado='pronto', erro='', tipo=?, duracao=?, quadros=?, transcricao=?, som=? WHERE id=?")
+        .bind(tipo, duracao, quadros, transcricao, som, id).run();
+    });
+    await passo.do("avisar", () => responder(this.env, `Guardei (nº ${id}). Agora é só pedir ao Claude: "olha o post que te mandei".`));
   }
 
   async procurar(id, link) {
@@ -106,7 +134,7 @@ export class LerPost extends WorkflowEntrypoint {
     if (!r.ok) throw new Error(`o Instagram respondeu ${r.status}`);
     const p = lerPaginaDoPost(await r.text());
     if (!p.midias.length) throw new Error("o Instagram não entregou esse post para a nuvem");
-    await this.env.DB.prepare("UPDATE posts SET legenda=?, autor=? WHERE id=?").bind(p.legenda, p.autor, id).run();
+    await this.env.DB.prepare("UPDATE posts SET legenda=?, autor=?, pagina=? WHERE id=?").bind(p.legenda, p.autor, JSON.stringify(p.pagina), id).run();
     return { midias: p.midias };
   }
 
@@ -114,7 +142,7 @@ export class LerPost extends WorkflowEntrypoint {
     const r = await abrir(link);
     let imagem, tipo;
     if (video) {
-      const saida = this.env.MEDIA.input(r.body).transform({ width: 540, height: 960, fit: "scale-down" }).output({ mode: "frame", time: `${t}s`, format: "jpg" });
+      const saida = this.env.MEDIA.input(r.body).transform({ width: 1568, height: 1568, fit: "scale-down" }).output({ mode: "frame", time: `${t}s`, format: "jpg" });
       imagem = await new Response(await saida.media()).arrayBuffer();
       tipo = "image/jpeg";
     } else {
@@ -132,6 +160,6 @@ export class LerPost extends WorkflowEntrypoint {
     const audio = Buffer.from(await new Response(await saida.media()).arrayBuffer());
     if (!audio.length) return "";
     const texto = await this.env.AI.run("@cf/openai/whisper-large-v3-turbo", { audio: audio.toString("base64"), vad_filter: true });
-    return String(texto?.text ?? "").trim();
+    return falaComTempos(texto, inicio);
   }
 }
