@@ -1,0 +1,19 @@
+{
+  "name": "leitor-de-posts-nuvem",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "test": "node --test test/*.test.mjs",
+    "push": "wrangler deploy --profile pessoal"
+  },
+  "dependencies": {
+    "@cloudflare/workers-oauth-provider": "^1.2.1",
+    "@modelcontextprotocol/sdk": "^1.17.0",
+    "agents": "^0.26.0",
+    "zod": "^3.25.0"
+  },
+  "devDependencies": {
+    "wrangler": "4.177.0"
+  }
+}

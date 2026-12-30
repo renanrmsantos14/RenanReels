@@ -1,0 +1,16 @@
+{
+  "$schema": "./node_modules/wrangler/config-schema.json",
+  "name": "leitor-de-posts",
+  "main": "src/index.mjs",
+  "compatibility_date": "2026-12-01",
+  "compatibility_flags": ["nodejs_compat"],
+  "observability": { "enabled": true },
+  "ai": { "binding": "AI" },
+  "media": { "binding": "MEDIA" },
+  "workflows": [{ "name": "ler-post", "binding": "LER_POST", "class_name": "LerPost" }],
+  "kv_namespaces": [
+    { "binding": "OAUTH_KV", "id": "5c6db70bfade471e83f34cd489bbb307" },
+    { "binding": "QUADROS", "id": "7d8ea59a4f5d4e64acd0917447561841" }
+  ],
+  "d1_databases": [{ "binding": "DB", "database_name": "leitor-de-posts", "database_id": "7389e1c7-14e7-446e-b7aa-83babd775917" }]
+}
