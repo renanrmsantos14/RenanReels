@@ -1,7 +1,8 @@
 {
-  "name": "leitor-de-posts-nuvem",
+  "name": "renanreels",
   "version": "0.1.0",
   "private": true,
+  "license": "MIT",
   "type": "module",
   "scripts": {
     "test": "node --test test/*.test.mjs",
