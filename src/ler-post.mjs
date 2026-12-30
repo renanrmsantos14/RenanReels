@@ -68,7 +68,7 @@ export class LerPost extends WorkflowEntrypoint {
     } catch (e) {
       const motivo = String(e?.message ?? e).slice(0, 300);
       await passo.do("guardar falha", TENTAR, async () => {
-        await this.env.DB.prepare("UPDATE posts SET estado='falhou', erro=? WHERE id=?").bind(motivo, id).run();
+        await this.env.DB.prepare("UPDATE posts SET estado='falhou', erro=? WHERE id=? AND estado<>'pronto'").bind(motivo, id).run();
       });
       await passo.do("avisar falha", () => responder(this.env, midias.length
         ? "Recebi, mas não consegui ler esse post. Tente compartilhar de novo."
@@ -126,7 +126,9 @@ export class LerPost extends WorkflowEntrypoint {
       await this.env.DB.prepare("UPDATE posts SET estado='pronto', erro='', tipo=?, duracao=?, quadros=?, transcricao=?, som=? WHERE id=?")
         .bind(tipo, duracao, quadros, transcricao, som, id).run();
     });
-    await passo.do("avisar", () => responder(this.env, `Guardei (nº ${id}). Agora é só pedir ao Claude: "olha o post que te mandei".`));
+    // O post já está guardado: se só o aviso falhar, a leitura continua valendo.
+    await passo.do("avisar", () => responder(this.env, `Guardei (nº ${id}). Agora é só pedir ao Claude: "olha o post que te mandei".`))
+      .catch((e) => console.warn("aviso não enviado", id, String(e?.message ?? e)));
   }
 
   async procurar(id, link) {
